@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>FutureStep</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; background: #0b0f14; height: 100vh;
+      display: grid; grid-template-rows: auto 1fr;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial;
+      color: #c7d2fe;
+    }
+    header {
+      display:flex; gap:12px; align-items:center; justify-content:space-between;
+      padding: 10px 12px; border-bottom: 1px solid #1e2a3a;
+      background: #0b0f14;
+    }
+    .left, .right { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+    .pill {
+      border:1px solid #1e2a3a; border-radius:999px;
+      padding:6px 10px; font-size:13px; opacity:.95;
+      background: rgba(30,42,58,.25);
+    }
+    label { font-size: 13px; opacity: .95; }
+    input[type="color"] { width: 34px; height: 24px; border:0; background: transparent; padding:0; }
+    button {
+      background:#111827; color:#e5e7eb; border:1px solid #1e2a3a;
+      padding:6px 10px; border-radius:10px; cursor:pointer;
+      font-size:13px;
+    }
+    button:hover { filter: brightness(1.1); }
+    main { display:flex; align-items:center; justify-content:center; padding: 10px; }
+    canvas { border:1px solid #1e2a3a; border-radius:14px; background: #0a0e13; }
+  </style>
+</head>
+<body>
+<header>
+  <div class="left">
+    <div class="pill"><b>FutureStep</b> — Jede Taste hat <b>1.0s Delay</b></div>
+    <div class="pill">Move: <b>A/D</b> oder <b>←/→</b> | Jump: <b>Space/W/↑</b> | Dash: <b>Shift</b> oder <b>K</b> | Restart: <b>R</b></div>
+  </div>
+  <div class="right">
+    <label>Spielerfarbe:
+      <input id="color" type="color" value="#ffffff" />
+    </label>
+    <button id="btnRestart">Restart</button>
+  </div>
+</header>
+
+<main>
+  <canvas id="c" width="960" height="540"></canvas>
+</main>
+
+<script>
+(() => {
+  // ========= Konfiguration =========
+  const INPUT_DELAY_MS = 1000;      // <-- DAS ist die Kernregel
+  const FIXED_DT = 1 / 60;
+
+  // Spieler-Physik
+  const GRAVITY = 1700;
+  const MOVE_SPEED = 260;
+  const JUMP_V = 560;
+
+  // Dash
+  const DASH_SPEED = 720;
+  const DASH_TIME = 0.12;           // Sekunden Dash-Dauer
+  const DASH_COOLDOWN = 0.65;       // Sekunden Cooldown
+
+  // ========= Canvas =========
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+
+  // ========= UI =========
+  const colorPicker = document.getElementById("color");
+  const btnRestart = document.getElementById("btnRestart");
+
+  // ========= Helpers =========
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const nowMs = () => performance.now();
+
+  function rectsOverlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x &&
+           a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  // ========= Level Daten =========
+  // Hindernisse: wir nutzen “ungute Sachen” als abstrakte Symbole/Objekte:
+  // - "toxic": rote Blöcke
+  // - "shame": rot blinkend (nur visuell)
+  // - "doubt": bewegende Bar
+  // - "panic": vertikaler Piston
+  // Du kannst die Namen später ändern, es ist nur Styling.
+  const LEVELS = [
+    {
+      name: "Level 1",
+      start: { x: 80, y: 420 },
+      goal:  { x: 880, y: 420, w: 44, h: 80 },
+      platforms: [
+        { x: 0, y: 500, w: 960, h: 40 },
+        { x: 220, y: 420, w: 150, h: 20 },
+        { x: 430, y: 360, w: 150, h: 20 },
+        { x: 650, y: 300, w: 150, h: 20 },
+      ],
+      hazards: [
+        { type: "toxic", x: 320, y: 480, w: 70, h: 20 },
+        { type: "toxic", x: 520, y: 480, w: 70, h: 20 },
+        { type: "doubt", x: 420, y: 260, w: 180, h: 16, vx: 160, minX: 360, maxX: 680 },
+      ],
+    },
+    {
+      name: "Level 2",
+      start: { x: 70, y: 420 },
+      goal:  { x: 880, y: 110, w: 44, h: 80 },
+      platforms: [
+        { x: 0, y: 500, w: 960, h: 40 },
+        { x: 160, y: 420, w: 130, h: 20 },
+        { x: 330, y: 350, w: 130, h: 20 },
+        { x: 500, y: 280, w: 130, h: 20 },
+        { x: 670, y: 210, w: 130, h: 20 },
+        { x: 820, y: 140, w: 90,  h: 20 },
+      ],
+      hazards: [
+        { type: "shame", x: 260, y: 480, w: 90, h: 20 }, // blinkt nur
+        { type: "toxic", x: 430, y: 480, w: 90, h: 20 },
+        { type: "panic", x: 610, y: 360, w: 22, h: 90, vy: 240, minY: 260, maxY: 470 },
+      ],
+    },
+    {
+      name: "Level 3",
+      start: { x: 80, y: 420 },
+      goal:  { x: 880, y: 420, w: 44, h: 80 },
+      platforms: [
+        { x: 0, y: 500, w: 960, h: 40 },
+        { x: 170, y: 430, w: 120, h: 20 },
+        { x: 320, y: 380, w: 120, h: 20 },
+        { x: 470, y: 330, w: 120, h: 20 },
+        { x: 620, y: 280, w: 120, h: 20 },
+        { x: 770, y: 230, w: 120, h: 20 },
+      ],
+      hazards: [
+        { type: "doubt", x: 200, y: 470, w: 120, h: 16, vx: 240, minX: 160, maxX: 520 },
+        { type: "doubt", x: 540, y: 260, w: 160, h: 16, vx: -220, minX: 420, maxX: 900 },
+        { type: "toxic", x: 420, y: 480, w: 80, h: 20 },
+      ],
+    }
+  ];
+
+  // ========= Game State =========
+  let levelIndex = 0;
+  let level = null;
+
+  const player = {
+    x: 0, y: 0, w: 28, h: 28,
+    vx: 0, vy: 0,
+    onGround: false,
+    dashTimeLeft: 0,
+    dashCooldown: 0,
+    facing: 1, // 1 rechts, -1 links
+    color: "#ffffff",
+  };
+
+  // Input Delay Queue: { t: ms, kind: string, payload?: any }
+  let queue = [];
+
+  // Aktueller “intent” (wird durch delayed events gesetzt)
+  const intent = { left: false, right: false };
+
+  // ========= Init / Reset =========
+  function loadLevel(i) {
+    levelIndex = (i + LEVELS.length) % LEVELS.length;
+    level = structuredClone(LEVELS[levelIndex]); // copy
+    resetPlayer();
+    queue = [];
+  }
+
+  function resetPlayer() {
+    player.x = level.start.x;
+    player.y = level.start.y;
+    player.vx = 0; player.vy = 0;
+    player.onGround = false;
+    player.dashTimeLeft = 0;
+    player.dashCooldown = 0;
+    player.facing = 1;
+    intent.left = intent.right = false;
+  }
+
+  function restartLevel() {
+    resetPlayer();
+    queue = [];
+  }
+
+  btnRestart.addEventListener("click", restartLevel);
+
+  colorPicker.addEventListener("input", () => {
+    player.color = colorPicker.value;
+  });
+
+  player.color = colorPicker.value;
+
+  // ========= Delayed Input Capture =========
+  function enqueue(kind) {
+    queue.push({ t: nowMs() + INPUT_DELAY_MS, kind });
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "KeyR") { restartLevel(); return; }
+
+    if (e.code === "ArrowLeft" || e.code === "KeyA") enqueue("LEFT_DOWN");
+    if (e.code === "ArrowRight" || e.code === "KeyD") enqueue("RIGHT_DOWN");
+
+    if (e.code === "Space" || e.code === "KeyW" || e.code === "ArrowUp") enqueue("JUMP");
+    if (e.code === "ShiftLeft" || e.code === "ShiftRight" || e.code === "KeyK") enqueue("DASH");
+  });
+
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "ArrowLeft" || e.code === "KeyA") enqueue("LEFT_UP");
+    if (e.code === "ArrowRight" || e.code === "KeyD") enqueue("RIGHT_UP");
+  });
+
+  function applyEvent(kind) {
+    if (kind === "LEFT_DOWN")  { intent.left = true; player.facing = -1; }
+    if (kind === "RIGHT_DOWN") { intent.right = true; player.facing = 1; }
+    if (kind === "LEFT_UP")    intent.left = false;
+    if (kind === "RIGHT_UP")   intent.right = false;
+
+    if (kind === "JUMP") {
+      if (player.onGround) {
+        player.vy = -JUMP_V;
+        player.onGround = false;
+      }
+    }
+
+    if (kind === "DASH") {
+      if (player.dashCooldown <= 0 && player.dashTimeLeft <= 0) {
+        player.dashTimeLeft = DASH_TIME;
+        player.dashCooldown = DASH_COOLDOWN;
+        // Dash direction: based on last facing or current intent
+        let dir = player.facing;
+        if (intent.left && !intent.right) dir = -1;
+        if (intent.right && !intent.left) dir = 1;
+        player.vx = dir * DASH_SPEED;
+      }
+    }
+  }
+
+  function processQueue(now) {
+    // wichtig: queue muss zeitlich sortiert sein (falls Events schnell kommen)
+    queue.sort((a,b) => a.t - b.t);
+    while (queue.length && queue[0].t <= now) {
+      applyEvent(queue.shift().kind);
+    }
+  }
+
+  // ========= Physics / Collisions =========
+  function updateHazards(dt) {
+    for (const h of level.hazards) {
+      if (h.vx) {
+        h.x += h.vx * dt;
+        if (h.x < h.minX) { h.x = h.minX; h.vx *= -1; }
+        if (h.x + h.w > h.maxX) { h.x = h.maxX - h.w; h.vx *= -1; }
+      }
+      if (h.vy) {
+        h.y += h.vy * dt;
+        if (h.y < h.minY) { h.y = h.minY; h.vy *= -1; }
+        if (h.y + h.h > h.maxY) { h.y = h.maxY - h.h; h.vy *= -1; }
+      }
+    }
+  }
+
+  function collidePlatformsX() {
+    for (const p of level.platforms) {
+      if (rectsOverlap(player, p)) {
+        if (player.vx > 0) player.x = p.x - player.w;
+        if (player.vx < 0) player.x = p.x + p.w;
+        player.vx = 0;
+      }
+    }
+  }
+
+  function collidePlatformsY() {
+    player.onGround = false;
+    for (const p of level.platforms) {
+      if (rectsOverlap(player, p)) {
+        if (player.vy > 0) {
+          player.y = p.y - player.h;
+          player.vy = 0;
+          player.onGround = true;
+        } else if (player.vy < 0) {
+          player.y = p.y + p.h;
+          player.vy = 0;
+        }
+      }
+    }
+  }
+
+  function step(dt) {
+    const t = nowMs();
+    processQueue(t);
+
+    // Dash timers
+    if (player.dashCooldown > 0) player.dashCooldown -= dt;
+    if (player.dashTimeLeft > 0) {
+      player.dashTimeLeft -= dt;
+      // dash läuft, normale bewegung überschreiben wir NICHT komplett,
+      // aber du kannst steuern sobald dash vorbei ist
+      if (player.dashTimeLeft <= 0) {
+        // nach dash: vx aus intent setzen (damit es sich “sauber” anfühlt)
+        const dir = (intent.right ? 1 : 0) + (intent.left ? -1 : 0);
+        player.vx = dir * MOVE_SPEED;
+      }
+    } else {
+      // normale Bewegung
+      const dir = (intent.right ? 1 : 0) + (intent.left ? -1 : 0);
+      player.vx = dir * MOVE_SPEED;
+      if (dir !== 0) player.facing = dir;
+    }
+
+    // Horizontal move
+    player.x += player.vx * dt;
+    collidePlatformsX();
+
+    // Gravity + Vertical move
+    player.vy += GRAVITY * dt;
+    player.y += player.vy * dt;
+    collidePlatformsY();
+
+    // Update hazards
+    updateHazards(dt);
+
+    // Bounds / fall reset
+    player.x = clamp(player.x, 0, W - player.w);
+    if (player.y > H + 200) restartLevel();
+
+    // Death check
+    for (const h of level.hazards) {
+      if (rectsOverlap(player, h)) restartLevel();
+    }
+
+    // Win check
+    if (rectsOverlap(player, level.goal)) {
+      // nächstes Level
+      loadLevel(levelIndex + 1);
+    }
+  }
+
+  // ========= Render =========
+  function draw(now) {
+    ctx.clearRect(0, 0, W, H);
+
+    // Background grid (subtil)
+    ctx.save();
+    ctx.globalAlpha = 0.12;
+    ctx.strokeStyle = "#1e2a3a";
+    for (let x = 0; x <= W; x += 48) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+    for (let y = 0; y <= H; y += 48) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+    ctx.restore();
+
+    // Goal
+    ctx.fillStyle = "#22c55e";
+    ctx.fillRect(level.goal.x, level.goal.y, level.goal.w, level.goal.h);
+
+    // Platforms
+    ctx.fillStyle = "#334155";
+    for (const p of level.platforms) ctx.fillRect(p.x, p.y, p.w, p.h);
+
+    // Hazards (verschiedene Looks je Type)
+    for (const h of level.hazards) {
+      let alpha = 1;
+      if (h.type === "shame") {
+        // blink
+        alpha = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * 0.01));
+      }
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = "#ef4444";
+      ctx.fillRect(h.x, h.y, h.w, h.h);
+
+      // kleines Symbol (nur Style)
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.fillStyle = "rgba(255,255,255,0.65)";
+      ctx.font = "12px system-ui";
+      const symbol = (h.type === "toxic") ? "×" :
+                     (h.type === "doubt") ? "?" :
+                     (h.type === "panic") ? "!" :
+                     (h.type === "shame") ? "…" : "×";
+      ctx.fillText(symbol, h.x + 6, h.y + 14);
+      ctx.restore();
+    }
+
+    // Player
+    ctx.fillStyle = player.color;
+    ctx.fillRect(player.x, player.y, player.w, player.h);
+
+    // HUD (Level + Dash Cooldown)
+    ctx.fillStyle = "rgba(199,210,254,0.95)";
+    ctx.font = "14px system-ui";
+    ctx.fillText(`${LEVELS[levelIndex].name}`, 14, 26);
+
+    const cd = Math.max(0, player.dashCooldown);
+    ctx.fillText(`Dash CD: ${cd.toFixed(2)}s`, 14, 46);
+
+    // Queue preview (nächste 4 Events)
+    const preview = queue
+      .slice()
+      .sort((a,b)=>a.t-b.t)
+      .slice(0,4)
+      .map(e => `${e.kind.replace("_"," ")} in ${Math.max(0, e.t - now).toFixed(0)}ms`)
+      .join(" | ");
+    ctx.fillText(preview || "—", 14, 66);
+
+    // Delay text
+    ctx.globalAlpha = 0.85;
+    ctx.fillText(`Input Delay: ${INPUT_DELAY_MS}ms`, W - 170, 26);
+    ctx.globalAlpha = 1;
+  }
+
+  // ========= Main Loop =========
+  let accumulator = 0;
+  let last = nowMs();
+
+  function frame(t) {
+    const current = nowMs();
+    let delta = (current - last) / 1000;
+    last = current;
+
+    // Stabilität
+    delta = Math.min(delta, 0.05);
+    accumulator += delta;
+
+    while (accumulator >= FIXED_DT) {
+      step(FIXED_DT);
+      accumulator -= FIXED_DT;
+    }
+
+    draw(current);
+    requestAnimationFrame(frame);
+  }
+
+  loadLevel(0);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
